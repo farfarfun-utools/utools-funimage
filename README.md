@@ -1,4 +1,4 @@
-<p align="center"><img src="utools/logo.png" width="88" alt="图片工坊"></p>
+<p align="center"><img src="https://farfarfun.com/brand/png/icon/funimage-256.png" width="88" alt="图片工坊"></p>
 
 # 图片工坊 FunImage
 

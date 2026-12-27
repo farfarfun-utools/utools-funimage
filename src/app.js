@@ -1,7 +1,10 @@
 import { drawGifFrame } from './gif-frame.mjs'
 import {
   MIME as mime,
+  canTuneQuality,
   compressToTargetSize,
+  imagePlan,
+  sizeComparison,
   encodeBmp,
   encodeIco,
   encodeTiff,
@@ -17,10 +20,11 @@ const vendorExports = window.exports
 const jobs = []
 const maxBytes = 32 * 1024 * 1024
 const THEME_KEY = 'funimage.theme'
+const PRESET_KEY = 'funimage.export-preset.v1'
 const elements = Object.fromEntries([
   'add-files', 'start', 'stop', 'choose-output', 'output-label', 'options', 'quality', 'quality-value',
   'format', 'width', 'preview-meta', 'preview-compare', 'preview-empty', 'preview-image', 'show-original', 'show-result',
-  'make-preview', 'file-count', 'queue-summary', 'job-list', 'clear-done', 'clear-all', 'notice', 'drop-overlay',
+  'make-preview', 'measure', 'preview-plan', 'target-warning', 'skip-fixed', 'file-count', 'queue-summary', 'job-list', 'clear-done', 'clear-all', 'notice', 'drop-overlay',
   'batch-progress', 'open-settings', 'settings-dialog', 'close-settings', 'operation',
   'crop-dialog', 'crop-image', 'crop-status', 'edit-crop', 'theme-toggle',
 ].map(id => [id, document.getElementById(id)]))
@@ -31,9 +35,11 @@ let selected = null
 let selectedBlob = null
 let originalUrl = ''
 let resultUrl = ''
-let resultSize = 0
+let previewInfo = null
+let previewBusy = false
 let showingResult = false
 let previewVersion = 0
+let selectionVersion = 0
 let running = false
 let stopRequested = false
 let cropper = null
@@ -206,41 +212,19 @@ async function assertMagicBytes(source, sourceFormat) {
   if (!validateMagicBytes(header, sourceFormat)) throw new Error('图片内容与扩展名不符')
 }
 
-async function processImage(source, sourceFormat, options, preview = false, crop = null) {
+async function processImage(source, sourceFormat, operation, options, preview = false, crop = null) {
   await assertMagicBytes(source, sourceFormat)
   const bitmap = await createImageBitmap(source)
   try {
-    if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 32_000_000) throw new Error('图片像素超过 3200 万，暂不支持处理')
-    const format = operation === 'convert' ? options.format : ['gif', 'ico'].includes(sourceFormat) ? 'png' : sourceFormat
-    let width = bitmap.width
-    let height = bitmap.height
-    let sx = 0; let sy = 0; let sw = width; let sh = height
-    if (operation === 'resize') { width = options.width; height = options.height || Math.max(1, Math.round(bitmap.height * width / bitmap.width)) }
-    if (format === 'ico') { const scale = Math.min(1, 256 / Math.max(width, height)); width = Math.max(1, Math.round(width * scale)); height = Math.max(1, Math.round(height * scale)) }
-    if (operation === 'crop' || operation === 'manualCrop') {
-      const region = operation === 'manualCrop' ? crop : options
-      if (!region) throw new Error('请先为每张图片设置手动裁剪区域')
-      ;({ x: sx, y: sy, width: sw, height: sh } = region)
-      if (sx < 0 || sy < 0 || sw < 1 || sh < 1 || sx + sw > bitmap.width + 0.001 || sy + sh > bitmap.height + 0.001) throw new Error('裁剪区域超出图片范围')
-      width = Math.round(sw); height = Math.round(sh)
-    }
-    if (operation === 'rotate' && options.degrees % 180) [width, height] = [height, width]
-    if (operation === 'border') { width += options.size * 2; height += options.size * 2 }
-    const shadowInset = operation === 'shadow' ? {
-      left: options.blur * 2 + Math.max(0, -options.offsetX),
-      right: options.blur * 2 + Math.max(0, options.offsetX),
-      top: options.blur * 2 + Math.max(0, -options.offsetY),
-      bottom: options.blur * 2 + Math.max(0, options.offsetY),
-    } : null
-    if (shadowInset) { width += shadowInset.left + shadowInset.right; height += shadowInset.top + shadowInset.bottom }
-    if (operation === 'pad') { if (options.width < width || options.height < height) throw new Error('留白画布不能小于原图'); width = options.width; height = options.height }
-    const fullWidth = width; const fullHeight = height
+    const { format, sx, sy, sw, sh, shadowInset, width: fullWidth, height: fullHeight } =
+      imagePlan(bitmap, sourceFormat, operation, options, crop)
+    let width = fullWidth
+    let height = fullHeight
     if (preview) {
       const scale = Math.min(1, 1100 / Math.max(width, height))
       width = Math.max(1, Math.round(width * scale))
       height = Math.max(1, Math.round(height * scale))
     }
-    if (width * height > 32_000_000) throw new Error('输出尺寸超过 3200 万像素')
     const canvas = document.createElement('canvas')
     canvas.width = width
     canvas.height = height
@@ -249,7 +233,7 @@ async function processImage(source, sourceFormat, options, preview = false, crop
     let output
     try {
       context.scale(width / fullWidth, height / fullHeight)
-      if (['jpeg', 'bmp', 'tiff', 'gif'].includes(format) || operation === 'pad') {
+      if (['jpeg', 'bmp', 'tiff', 'gif'].includes(format) || operation === 'pad' || options.background === 'white') {
         context.fillStyle = operation === 'pad' ? options.color : '#fff'
         context.fillRect(0, 0, fullWidth, fullHeight)
       }
@@ -307,13 +291,15 @@ async function processImage(source, sourceFormat, options, preview = false, crop
       }
       const quality = operation === 'compress' ? options.quality / 100 : 0.9
       output = await encodeCanvas(canvas, preview && format === 'tiff' ? 'png' : format, quality)
-      if (operation === 'compress' && options.targetSize && ['jpeg', 'webp', 'avif'].includes(format)) {
+      if (options.targetSize && canTuneQuality(format)) {
         output = await compressToTargetSize(output, quality, options.targetSize, q => encodeCanvas(canvas, format, q))
       }
-      if (operation === 'compress' && options.targetSize && output.size > options.targetSize * 1024) throw new Error('当前格式无法达到目标大小，请尝试转换为 JPEG 或 WebP')
+      if (!preview && options.targetSize && output.size > options.targetSize * 1024) throw new Error('当前格式无法达到目标大小，请尝试转换为 JPEG 或 WebP')
     } finally { canvas.width = 0; canvas.height = 0 }
     // shortcut: Canvas cannot tune PNG compression; keep original bytes when recompression does not shrink it.
-    return { blob: operation === 'compress' && !preview && !options.targetSize && output.size >= source.size && format === sourceFormat ? source : output, format }
+    const keptOriginal = operation === 'compress' && !preview && !options.targetSize && output.size >= source.size && format === sourceFormat
+    if (!preview && !keptOriginal && output.size > 64 * 1024 * 1024) throw new Error('输出超过 64 MB，请调整尺寸或格式')
+    return { blob: keptOriginal ? source : output, format, keptOriginal, width, height }
   } finally {
     bitmap.close()
   }
@@ -401,25 +387,50 @@ async function mergeJobs(pending, options) {
   } finally { bitmaps.forEach(image => image.close()) }
 }
 
+function renderPlan() {
+  const plan = elements['preview-plan']
+  const pending = jobs.filter(job => job.status === 'queued')
+  const fixed = pending.filter(job => !canTuneQuality(job.format))
+  elements['target-warning'].hidden = operation !== 'compress' || !document.getElementById('target-size').value || !fixed.length
+  if (!elements['target-warning'].hidden) {
+    document.getElementById('target-summary').textContent = `${fixed.length} 张无法调质量，可能超过目标大小（${fixed.slice(0, 3).map(job => job.name).join('、')}${fixed.length > 3 ? '…' : ''}）`
+  }
+  if (mergeOperations.has(operation)) {
+    const unit = operation === 'mergePdf' ? '页' : operation === 'mergeGif' ? '帧' : '张'
+    plan.textContent = pending.length ? `${pending.length} ${unit} · ${pending[0].name} → ${pending.at(-1).name}` : ''
+    return
+  }
+  if (!selected?.dimensions) { plan.textContent = ''; return }
+  const { width, height } = selected.dimensions
+  try {
+    const options = readOptions()
+    const result = imagePlan(selected.dimensions, selected.format, operation, options, selected.crop)
+    const solid = ['jpeg', 'bmp', 'gif', 'tiff'].includes(result.format) || options.background === 'white'
+    const notes = [`${width}×${height} → ${result.width}×${result.height} ${result.format.toUpperCase()}`]
+    notes.push(operation === 'pad' ? '填充所选底色' : solid ? '透明区填白' : '支持透明')
+    if (['gif', 'webp', 'avif', 'png'].includes(selected.format)) notes.push('如有动画仅处理首帧')
+    if (operation === 'compress' && !canTuneQuality(result.format)) notes.push('不支持调质量')
+    if (result.format === 'tiff') notes.push('快速预览为 PNG')
+    plan.textContent = notes.join(' · ')
+  } catch (error) {
+    plan.textContent = error.message
+  }
+}
+
 function updateCompareBadge() {
   const badge = elements['preview-compare']
-  if (!badge) return
-  if (!resultUrl || !selected || !resultSize) {
-    badge.hidden = true
+  badge.hidden = !previewInfo
+  if (!previewInfo) {
     badge.textContent = ''
-    badge.classList.remove('is-larger')
+    badge.removeAttribute('title')
     return
   }
-  const origSize = selectedBlob?.size || selected.size || 0
-  if (!origSize) {
-    badge.hidden = true
-    return
-  }
-  const delta = Math.round(((resultSize - origSize) / origSize) * 100)
-  const sign = delta > 0 ? '+' : ''
-  badge.textContent = `${bytes(origSize)} → ${bytes(resultSize)} (${sign}${delta}%)`
-  badge.classList.toggle('is-larger', delta > 0)
-  badge.hidden = false
+  const { exact, size, keptOriginal, width, height } = previewInfo
+  badge.classList.toggle('is-larger', exact && size > selectedBlob.size)
+  badge.title = exact ? `完整输出 ${size} 字节` : '预览图仅供查看效果，不能用于估算输出大小'
+  badge.textContent = exact
+    ? `完整试算 · ${sizeComparison(selectedBlob.size, size, keptOriginal)}`
+    : `预览尺寸 ${width}×${height} · 非最终输出`
 }
 
 function showPreview(result) {
@@ -440,7 +451,7 @@ function clearPreview() {
   if (resultUrl) URL.revokeObjectURL(resultUrl)
   originalUrl = ''
   resultUrl = ''
-  resultSize = 0
+  previewInfo = null
   selectedBlob = null
   showPreview(false)
 }
@@ -451,10 +462,10 @@ async function selectJob(job) {
   render()
   if (!job) { elements['preview-meta'].textContent = ''; return }
   elements['preview-meta'].textContent = `${job.name} · ${bytes(job.size)}`
-  const version = previewVersion
+  const selection = ++selectionVersion
   try {
     const source = await sourceBlob(job)
-    if (version !== previewVersion || !jobs.includes(job)) return
+    if (selection !== selectionVersion || !jobs.includes(job)) return
     selectedBlob = source
     originalUrl = URL.createObjectURL(source)
     if (!job.thumbUrl) {
@@ -464,7 +475,7 @@ async function selectJob(job) {
     showPreview(false)
     render()
   } catch (error) {
-    if (version === previewVersion) message(error.message, true)
+    if (selection === selectionVersion && selected === job) message(error.message, true)
   }
 }
 
@@ -472,28 +483,36 @@ function invalidateEffect() {
   previewVersion++
   if (resultUrl) URL.revokeObjectURL(resultUrl)
   resultUrl = ''
-  resultSize = 0
+  previewInfo = null
   showPreview(false)
   render()
 }
 
-async function makePreview() {
-  if (!selectedBlob || running) return
+async function makePreview(exact = false) {
+  if (!selectedBlob || running || previewBusy) return
   const version = ++previewVersion
-  elements['make-preview'].disabled = true
-  elements['make-preview'].textContent = '生成中…'
+  const button = exact ? elements.measure : elements['make-preview']
+  const label = button.textContent
+  button.textContent = exact ? '试算中…' : '生成中…'
+  previewBusy = true
+  render()
   try {
-    const result = await processImage(selectedBlob, selected.format, readOptions(), true, selected.crop)
+    const result = await processImage(selectedBlob, selected.format, operation, readOptions(), !exact, selected.crop)
     if (version !== previewVersion) return
     if (resultUrl) URL.revokeObjectURL(resultUrl)
-    resultUrl = URL.createObjectURL(result.blob)
-    resultSize = result.blob.size
+    // Chromium 不能直接显示 TIFF，完整试算只显示实际字节数。
+    resultUrl = exact && result.format === 'tiff' ? '' : URL.createObjectURL(result.blob)
+    previewInfo = { exact, size: result.blob.size, keptOriginal: result.keptOriginal, width: result.width, height: result.height }
     if (elements.notice.classList.contains('error')) message('')
     showPreview(true)
   } catch (error) {
-    if (version === previewVersion) message(error.message, true)
+    if (version === previewVersion) {
+      invalidateEffect()
+      message(error.message, true)
+    }
   } finally {
-    elements['make-preview'].textContent = '生成效果'
+    button.textContent = label
+    previewBusy = false
     render()
   }
 }
@@ -541,8 +560,8 @@ function render() {
     }
     const detail = document.createElement('small')
     const status = { queued: '待处理', running: '处理中', done: '已完成', failed: '处理失败' }[job.status]
-    detail.textContent = `${bytes(job.size)} · ${status}${job.error ? ` · ${job.error}` : ''}`
-    detail.title = job.error || ''
+    detail.textContent = job.summary || `${bytes(job.size)} · ${status}${job.error ? ` · ${job.error}` : ''}`
+    detail.title = job.error || job.summary || ''
     metaRow.append(detail)
     info.append(name, metaRow)
     select.append(marker, info)
@@ -581,7 +600,7 @@ function render() {
   const queued = jobs.filter(job => job.status === 'queued').length
   elements['file-count'].textContent = String(jobs.length)
   elements['queue-summary'].textContent = jobs.length ? `${queued} 待处理 · ${done} 已完成${failed ? ` · ${failed} 失败` : ''}` : ''
-  elements.start.disabled = running || !bridge || !queued
+  elements.start.disabled = running || previewBusy || !bridge || !queued
   elements['clear-done'].hidden = !done
   elements['clear-done'].disabled = running
   if (elements['clear-all']) {
@@ -590,8 +609,11 @@ function render() {
   }
   elements['show-original'].disabled = !originalUrl
   elements['show-result'].disabled = !resultUrl
-  elements['make-preview'].disabled = !selectedBlob || running
-  elements['make-preview'].hidden = mergeOperations.has(operation)
+  for (const button of [elements['make-preview'], elements.measure]) {
+    button.disabled = !selectedBlob || running || previewBusy
+    button.hidden = mergeOperations.has(operation)
+  }
+  renderPlan()
   elements['edit-crop'].disabled = !selectedBlob || running
   elements['crop-status'].textContent = selected?.crop ? '当前图片已设置裁剪区域' : '逐张选择图片并设置裁剪区域'
 }
@@ -641,8 +663,9 @@ async function startBatch() {
   if (!outputDir) { elements['settings-dialog'].showModal(); elements['choose-output'].focus(); return }
   let options
   try { options = readOptions() } catch (error) { message(error.message, true); return }
-  const pending = jobs.filter(job => job.status === 'queued')
-  if (!pending.length) return
+  const skipFixed = operation === 'compress' && options.targetSize && elements['skip-fixed'].checked
+  const pending = jobs.filter(job => job.status === 'queued' && (!skipFixed || canTuneQuality(job.format)))
+  if (!pending.length) return message('没有可调质量的图片，请切换导出预设或取消跳过', true)
   stopRequested = false
   setRunning(true)
   elements['batch-progress'].hidden = false
@@ -680,9 +703,10 @@ async function startBatch() {
       message(`正在处理 ${completed + 1} / ${pending.length}：${job.name}`)
       try {
         const source = await sourceBlob(job)
-        const { blob, format } = await processImage(source, job.format, options, false, job.crop)
+        const { blob, format, keptOriginal, width, height } = await processImage(source, job.format, operation, options, false, job.crop)
         job.output = bridge.saveImage({ sourceName: job.name, operation, format, outputDir, bytes: new Uint8Array(await blob.arrayBuffer()) })
         job.status = 'done'
+        job.summary = `${format.toUpperCase()} · ${width}×${height} · ${sizeComparison(source.size, blob.size, keptOriginal)}`
         job.error = ''
       } catch (error) {
         job.status = 'failed'
@@ -765,7 +789,38 @@ function syncToolnav() {
   document.querySelector('.settings-heading h2').textContent = `${elements.operation.selectedOptions[0].textContent}参数`
 }
 syncToolnav()
-elements.quality.addEventListener('input', () => { elements['quality-value'].value = elements.quality.value; invalidateEffect() })
+elements.quality.addEventListener('input', () => { elements['quality-value'].value = elements.quality.value })
+
+function syncBackground() {
+  const background = document.getElementById('preset-bg')
+  const jpeg = document.getElementById('preset-format').value === 'jpeg'
+  background.options[0].disabled = jpeg
+  if (jpeg) background.value = 'white'
+}
+
+const presetFields = ['preset-edge', 'preset-format', 'preset-bg', 'preset-target']
+try {
+  const saved = JSON.parse(localStorage.getItem(PRESET_KEY))
+  if (saved) {
+    readOperationOptions('preset', id => saved[id])
+    for (const id of presetFields) document.getElementById(id).value = saved[id] ?? ''
+  }
+} catch { /* 无法读取预设时保留默认参数 */ }
+syncBackground()
+document.getElementById('preset-format').addEventListener('change', syncBackground)
+document.getElementById('save-preset').addEventListener('click', () => {
+  try {
+    readOptions()
+    const preset = Object.fromEntries(presetFields.map(id => [id, document.getElementById(id).value]))
+    localStorage.setItem(PRESET_KEY, JSON.stringify(preset))
+    message('已保存导出预设，仅在本机使用')
+  } catch (error) { message(`未保存预设：${error.message}`, true) }
+})
+document.getElementById('use-preset').addEventListener('click', () => {
+  document.getElementById('preset-target').value = document.getElementById('target-size').value
+  elements.operation.value = 'preset'
+  elements.operation.dispatchEvent(new Event('change'))
+})
 document.getElementById('watermark-opacity')?.addEventListener('input', event => {
   const out = document.getElementById('watermark-opacity-value')
   if (out) out.value = `${event.target.value}%`
@@ -810,7 +865,15 @@ document.getElementById('save-crop').addEventListener('click', () => {
 })
 document.getElementById('close-crop').addEventListener('click', () => elements['crop-dialog'].close())
 elements['crop-dialog'].addEventListener('close', () => { cropper?.destroy(); cropper = null; elements['crop-image'].src = '' })
+elements['preview-image'].addEventListener('load', event => {
+  const img = event.target
+  if (!showingResult && selected && img.src === originalUrl && img.naturalWidth) {
+    selected.dimensions = { width: img.naturalWidth, height: img.naturalHeight }
+    renderPlan()
+  }
+})
 elements['make-preview'].addEventListener('click', () => void makePreview())
+elements.measure.addEventListener('click', () => void makePreview(true))
 elements['show-original'].addEventListener('click', () => showPreview(false))
 elements['show-result'].addEventListener('click', () => showPreview(true))
 elements['add-files'].addEventListener('click', () => {

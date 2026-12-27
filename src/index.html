@@ -51,7 +51,7 @@
           <div id="category-rail" class="category-rail" aria-label="工具分类"></div>
           <div class="tool-panel"><div id="tool-list" class="tool-list"></div></div>
           <select id="operation" aria-label="处理方式" data-lock>
-            <optgroup label="优化与格式"><option value="compress">压缩图片</option><option value="convert">格式转换</option><option value="resize">修改尺寸</option></optgroup>
+            <optgroup label="优化与格式"><option value="compress">压缩图片</option><option value="convert">格式转换</option><option value="resize">修改尺寸</option><option value="preset">导出预设</option></optgroup>
             <optgroup label="画面编辑"><option value="crop">按尺寸裁剪</option><option value="manualCrop">手动裁剪</option><option value="rotate">旋转</option><option value="flip">翻转</option></optgroup>
             <optgroup label="外观设计"><option value="watermark">添加水印</option><option value="round">圆角</option><option value="border">边框</option><option value="shadow">添加阴影</option><option value="pad">补边留白</option></optgroup>
             <optgroup label="合并导出"><option value="merge">合并图片</option><option value="mergePdf">合并 PDF</option><option value="mergeGif">合并 GIF</option></optgroup>
@@ -64,6 +64,23 @@
               <div class="label-row"><label for="quality">压缩质量</label><output id="quality-value" for="quality">75</output></div>
               <input id="quality" type="range" min="35" max="95" value="75">
               <label for="target-size">目标大小 · KB（可选）</label><input id="target-size" type="number" min="1" max="32768" placeholder="不限制">
+              <div id="target-warning" hidden>
+                <p id="target-summary"></p>
+                <label><input id="skip-fixed" type="checkbox"> 跳过这些图片，保留在队列</label>
+                <button id="use-preset" class="text-button" type="button">改用导出预设</button>
+              </div>
+            </div>
+            <div class="option-group" data-for="preset" hidden>
+              <label for="preset-edge">最长边 · 像素（不放大）</label>
+              <input id="preset-edge" type="number" min="1" max="8000" value="1920">
+              <label for="preset-format">目标格式</label>
+              <select id="preset-format"><option value="webp">WebP</option><option value="jpeg">JPEG</option><option value="avif">AVIF</option></select>
+              <label for="preset-bg">透明区域</label>
+              <select id="preset-bg"><option value="keep">保留透明</option><option value="white">填充白色</option></select>
+              <label for="preset-target">目标大小 · KB（可选）</label>
+              <input id="preset-target" type="number" min="1" max="32768" placeholder="不限制">
+              <button id="save-preset" class="button secondary" type="button">保存为下次默认预设</button>
+              <p>从原图缩放并编码，质量最高 90%。目标大小无法保证。</p>
             </div>
             <div class="option-group" data-for="convert" hidden>
               <label for="format">目标格式</label>
@@ -116,7 +133,6 @@
             <div class="preview-title-block">
               <div class="preview-title-row">
                 <h2 id="preview-title">预览</h2>
-                <span id="preview-compare" class="preview-compare" hidden></span>
               </div>
               <p id="preview-meta"></p>
             </div>
@@ -125,8 +141,13 @@
                 <button id="show-original" class="preview-tab" type="button" aria-pressed="true" disabled>原图</button>
                 <button id="show-result" class="preview-tab" type="button" aria-pressed="false" disabled>效果</button>
               </div>
-              <button id="make-preview" class="button secondary" type="button" disabled>生成效果</button>
+              <button id="make-preview" class="button secondary" type="button" disabled>快速预览</button>
+              <button id="measure" class="button secondary" type="button" disabled title="按实际输出尺寸试算，不写文件">完整试算</button>
             </div>
+          </div>
+          <div class="preview-details">
+            <span id="preview-plan"></span>
+            <span id="preview-compare" class="preview-compare" role="status" hidden></span>
           </div>
           <div class="preview-stage">
             <div id="preview-empty" class="preview-empty">

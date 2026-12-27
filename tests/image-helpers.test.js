@@ -16,7 +16,7 @@ test('formatOf and formatBytes normalize image extensions and format readable si
   assert.equal(formatOf('photo.txt'), null)
   assert.equal(formatOf('noext'), null)
 
-  assert.equal(formatBytes(10), '1 KB')
+  assert.equal(formatBytes(10), '10 B')
   assert.equal(formatBytes(2048), '2 KB')
   assert.equal(formatBytes(1024 * 1024), '1.0 MB')
   assert.equal(formatBytes(2.5 * 1024 * 1024), '2.5 MB')
@@ -254,4 +254,41 @@ test('compressToTargetSize steps by integer 10% decrements without drift and fal
   })
   assert.equal(earlyResult.size, 9_000)
   assert.deepEqual(earlyCalls, [0.7, 0.6])
+})
+
+test('export presets validate transparency and target size, then limit either edge without upscaling', async () => {
+  const { imagePlan, readOperationOptions, canTuneQuality } = await import('../src/image-helpers.mjs')
+  const fields = { 'preset-format': 'webp', 'preset-edge': '320', 'preset-target': '36', 'preset-bg': 'keep' }
+  const parse = () => readOperationOptions('preset', id => fields[id])
+  const options = parse()
+  assert.deepEqual(options, { format: 'webp', edge: 320, background: 'keep', targetSize: 36 })
+  for (const [width, height, w, h] of [[640, 320, 320, 160], [480, 640, 240, 320], [125, 80, 125, 80]]) {
+    const plan = imagePlan({ width, height }, 'png', 'preset', options)
+    assert.deepEqual([plan.width, plan.height, plan.format], [w, h, 'webp'])
+  }
+  fields['preset-format'] = 'jpeg'
+  assert.throws(parse, /白底/)
+  fields['preset-bg'] = 'white'
+  fields['preset-target'] = '32769'
+  assert.throws(parse, /32768/)
+  assert.deepEqual(['jpeg', 'webp', 'avif', 'png', 'gif', 'ico', 'bmp'].map(canTuneQuality), [true, true, true, false, false, false, false])
+})
+
+test('both previews and exports use the final format, crop bounds and pixel limits', async () => {
+  const { imagePlan } = await import('../src/image-helpers.mjs')
+  const bitmap = { width: 1800, height: 1600 }
+  assert.equal(imagePlan(bitmap, 'gif', 'compress', {}).format, 'png')
+  assert.equal(imagePlan(bitmap, 'png', 'convert', { format: 'tiff' }).format, 'tiff')
+  assert.throws(() => imagePlan(bitmap, 'png', 'crop', { x: 1700, y: 0, width: 101, height: 100 }), /裁剪区域/)
+  assert.throws(() => imagePlan(bitmap, 'png', 'convert', { format: 'gif' }), /144 万/)
+  assert.throws(() => imagePlan(bitmap, 'png', 'resize', { width: 8000 }), /输出尺寸/)
+  assert.throws(() => imagePlan({ width: 9000, height: 4000 }, 'png', 'compress', {}), /3200 万/)
+})
+
+test('size comparison shows real bytes for tiny files and reports unchanged output', async () => {
+  const { sizeComparison } = await import('../src/image-helpers.mjs')
+  assert.equal(sizeComparison(249, 181), '249 B → 181 B (-27%)')
+  assert.equal(sizeComparison(4138732, 2242560), '3.9 MB → 2.1 MB (-46%)')
+  assert.equal(sizeComparison(2048, 3072), '2 KB → 3 KB (+50%)')
+  assert.equal(sizeComparison(2048, 2048, true), '2 KB · 未缩小，保留原图')
 })

@@ -11,6 +11,7 @@ export const MIME = {
 export const AVIF_BRANDS = new Set(['avif', 'avis', 'mif1'])
 
 export function formatBytes(size) {
+  if (size < 1024) return `${size} B`
   return size >= 1024 ** 2 ? `${(size / 1024 ** 2).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`
 }
 
@@ -36,6 +37,13 @@ export function readOperationOptions(operation, getValue, getLabel = id => id, w
   const number = (id, min, max, optional = false) => parseIntegerOption(getValue(id), getLabel(id), min, max, optional)
   switch (operation) {
     case 'compress': return { quality: number('quality', 35, 95), targetSize: number('target-size', 1, 32768, true) }
+    case 'preset': {
+      const format = getValue('preset-format')
+      const background = getValue('preset-bg')
+      if (!canTuneQuality(format) || !['white', 'keep'].includes(background)) throw new Error('请检查预设格式与背景')
+      if (format === 'jpeg' && background !== 'white') throw new Error('JPEG 不支持透明，请选择白底')
+      return { edge: number('preset-edge', 1, 8000), format, background, targetSize: number('preset-target', 1, 32768, true) }
+    }
     case 'convert': return { format: getValue('format') }
     case 'resize': return { width: number('width', 1, 8000), height: number('height', 1, 8000, true) }
     case 'watermark': {
@@ -60,6 +68,56 @@ export function readOperationOptions(operation, getValue, getLabel = id => id, w
     case 'mergeGif': return { delay: number('gif-delay', 20, 10000), width: number('gif-width', 1, 1200) }
     default: return {}
   }
+}
+
+function outputFormat(sourceFormat, operation, options) {
+  if (operation === 'convert' || operation === 'preset') return options.format
+  return ['gif', 'ico'].includes(sourceFormat) ? 'png' : sourceFormat
+}
+
+export function canTuneQuality(format) {
+  return ['jpeg', 'webp', 'avif'].includes(format)
+}
+
+export function imagePlan(bitmap, sourceFormat, operation, options, crop) {
+  if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 32_000_000) throw new Error('图片像素超过 3200 万，暂不支持处理')
+  const format = outputFormat(sourceFormat, operation, options)
+  let width = bitmap.width
+  let height = bitmap.height
+  let sx = 0; let sy = 0; let sw = width; let sh = height
+  if (operation === 'resize') { width = options.width; height = options.height || Math.max(1, Math.round(bitmap.height * width / bitmap.width)) }
+  if (operation === 'preset') {
+    const scale = Math.min(1, options.edge / Math.max(width, height))
+    width = Math.max(1, Math.round(width * scale))
+    height = Math.max(1, Math.round(height * scale))
+  }
+  if (format === 'ico') { const scale = Math.min(1, 256 / Math.max(width, height)); width = Math.max(1, Math.round(width * scale)); height = Math.max(1, Math.round(height * scale)) }
+  if (operation === 'crop' || operation === 'manualCrop') {
+    const region = operation === 'manualCrop' ? crop : options
+    if (!region) throw new Error('请先为每张图片设置手动裁剪区域')
+    ;({ x: sx, y: sy, width: sw, height: sh } = region)
+    if (sx < 0 || sy < 0 || sw < 1 || sh < 1 || sx + sw > bitmap.width + 0.001 || sy + sh > bitmap.height + 0.001) throw new Error('裁剪区域超出图片范围')
+    width = Math.round(sw); height = Math.round(sh)
+  }
+  if (operation === 'rotate' && options.degrees % 180) [width, height] = [height, width]
+  if (operation === 'border') { width += options.size * 2; height += options.size * 2 }
+  const shadowInset = operation === 'shadow' ? {
+    left: options.blur * 2 + Math.max(0, -options.offsetX),
+    right: options.blur * 2 + Math.max(0, options.offsetX),
+    top: options.blur * 2 + Math.max(0, -options.offsetY),
+    bottom: options.blur * 2 + Math.max(0, options.offsetY),
+  } : null
+  if (shadowInset) { width += shadowInset.left + shadowInset.right; height += shadowInset.top + shadowInset.bottom }
+  if (operation === 'pad') { if (options.width < width || options.height < height) throw new Error('留白画布不能小于原图'); width = options.width; height = options.height }
+  if (width * height > 32_000_000) throw new Error('输出尺寸超过 3200 万像素')
+  if (format === 'gif' && width * height > 1_440_000) throw new Error('GIF 输出最多 144 万像素，请先缩小图片')
+  return { width, height, format, sx, sy, sw, sh, shadowInset }
+}
+
+export function sizeComparison(original, result, keptOriginal = false) {
+  if (keptOriginal) return `${formatBytes(original)} · 未缩小，保留原图`
+  const delta = Math.round((result - original) / original * 100)
+  return `${formatBytes(original)} → ${formatBytes(result)} (${delta > 0 ? '+' : ''}${delta}%)`
 }
 
 export function encodeIco(pngBytes, width, height) {

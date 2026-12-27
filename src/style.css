@@ -358,6 +358,11 @@ svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; s
   overflow: hidden; margin-top: 2px;
   color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap;
 }
+#target-warning { grid-column: 1 / -1; display: grid; gap: 6px; }
+#target-warning input { min-height: auto; width: auto; }
+#target-warning .text-button { justify-self: start; }
+.preview-details { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.preview-details:not(:has(#preview-plan:not(:empty), .preview-compare:not([hidden]))) { display: none; }
 .preview-compare {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 8px; border-radius: 999px;
@@ -389,7 +394,7 @@ svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; s
   border-color: var(--line);
   box-shadow: var(--top-highlight), var(--shadow-sm);
 }
-.preview-actions .button { min-height: 34px; padding: 5px 11px; font-size: 12.5px; }
+.preview-actions .button { min-height: 34px; padding: 5px 8px; font-size: 12.5px; }
 
 .preview-stage {
   height: clamp(185px, 37vh, 380px);
@@ -583,8 +588,9 @@ svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; s
   .content { overflow: visible; padding: 14px 12px; }
   .preview-stage { height: clamp(165px, 28vh, 240px); }
   .preview-head { flex-wrap: wrap; }
-  .preview-title-block { max-width: 100%; }
-  .preview-actions .button { padding-inline: 10px; }
+  .preview-title-block { flex-basis: 100%; }
+  .preview-actions { flex-wrap: wrap; }
+  .preview-actions .button { padding-inline: 6px; }
   .destination-text small { display: none; }
   .runbar { position: fixed; right: 0; bottom: 0; left: 0; z-index: 5; }
 }

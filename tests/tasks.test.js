@@ -20,6 +20,7 @@ test('accepts the supported input extensions, case insensitively', () => {
 
 test('output names use a new file and reject unsupported options', () => {
   assert.equal(outputName('photo.jpeg', 'compress', 'jpeg'), 'photo_压缩.jpg')
+  assert.equal(outputName('photo.png', 'preset', 'jpeg'), 'photo_导出.jpg')
   assert.equal(outputName('photo.png', 'convert', 'webp'), 'photo_转换.webp')
   assert.equal(outputName('photo.png', 'watermark', 'png'), 'photo_水印.png')
   assert.equal(outputName('photo.png', 'shadow', 'png'), 'photo_阴影.png')
